@@ -6,7 +6,10 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 W=$1
 T=$(mktemp -d /tmp/plr-test.XXXXXX)
 bad=0
-finish() { WINEPREFIX=$T/pfx wineserver -k 2>/dev/null || true; rm -rf "${T:?}/"; }
+finish() {     # Wine's server ends a few seconds after the last program and still writes its registry then
+  for _ in 1 2 3 4 5 6; do sleep 1; rm -rf "${T:?}/" 2>/dev/null && return; done
+  echo "Left behind: $T"
+}
 trap finish EXIT
 C=$T/pfx/.winemem
 P=LD_PRELOAD=$here/lib/x86_64-linux-gnu/libwinemem.so
