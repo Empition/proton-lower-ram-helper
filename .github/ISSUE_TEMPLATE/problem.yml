@@ -1,0 +1,18 @@
+name: Something does not work
+description: Tell us what happened
+body:
+  - type: markdown
+    attributes:
+      value: "Security problem? Please do not write it here, use **Security > Report a vulnerability**."
+  - type: input
+    id: version
+    attributes: {label: "Which version?"}
+    validations: {required: true}
+  - type: input
+    id: system
+    attributes: {label: "Your Linux and desktop", placeholder: "for example Nobara 44, KDE, Wayland, NVIDIA"}
+    validations: {required: true}
+  - type: textarea
+    id: what
+    attributes: {label: "What did you do, and what happened?", description: "Hide names and e-mail addresses in pictures."}
+    validations: {required: true}

@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Proton Lower RAM Helper: Windows programs need less memory under Wine and Proton.
+
+  proton-lower-ram-helper list                 your Lutris games and programs, and where the helper is on
+  proton-lower-ram-helper on  "Name" ...       switch it on in Lutris (or: on all)
+  proton-lower-ram-helper off "Name" ...       switch it off in Lutris (or: off all)
+  proton-lower-ram-helper run COMMAND ...      start one program with it. Steam: proton-lower-ram-helper run %command%
+  proton-lower-ram-helper memory               memory of the Windows programs that run now
+  proton-lower-ram-helper clean                delete the shared copies (they are made again when needed)
+  proton-lower-ram-helper --version
+
+After "on" or "off", close the program completely and start it again."""
+import os
+import shutil
+import sqlite3
+import sys
+import time
+
+VERSION = "0.1.0"
+HOME = os.path.expanduser("~")
+DATA = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local/share")
+PLACE = os.path.join(DATA, "proton-lower-ram-helper")
+LIBRARY = os.path.join(PLACE, "$LIB", "libwinemem.so")      # the system itself fills in $LIB: 64 or 32 bit
+LUTRIS = os.path.join(DATA, "lutris")
+CONFIGS = [os.path.join(LUTRIS, "games"), os.path.join(HOME, ".config/lutris/games")]
+
+
+def stop(text):
+    sys.exit(text)
+
+
+# ---------- Lutris ----------
+def lutris_games():
+    """[(name, short name, settings file)] of everything in Lutris that runs with Wine."""
+    base = os.path.join(LUTRIS, "pga.db")
+    if not os.path.exists(base):
+        return []
+    db = sqlite3.connect(f"file:{base}?mode=ro", uri=True)
+    try:
+        rows = db.execute("select name, slug, configpath from games where runner='wine' and installed=1 order by lower(name)").fetchall()
+    finally:
+        db.close()
+    found = []
+    for name, slug, config in rows:
+        path = next((p for p in (os.path.join(d, f"{config}.yml") for d in CONFIGS) if config and os.path.isfile(p)), None)
+        if path:
+            found.append((name, slug, path))
+    return found
+
+
+def read(path):
+    import yaml
+    with open(path, encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    if not isinstance(data, dict):
+        stop(f"This is not a settings file of Lutris: {path}")
+    return data
+
+
+def write(path, data):
+    """The same way in which Lutris writes it. The old file is kept, and the change happens in one step."""
+    import yaml
+    keep = os.path.join(PLACE, "backups")
+    os.makedirs(keep, exist_ok=True)
+    shutil.copy2(path, os.path.join(keep, f"{os.path.basename(path)}.{time.strftime('%Y%m%d-%H%M%S')}"))
+    new = path + ".new"
+    with open(new, "w", encoding="utf-8") as f:
+        yaml.safe_dump(data, f, default_flow_style=False, allow_unicode=True)
+    shutil.copymode(path, new)
+    os.replace(new, path)
+
+
+def parts(value):
+    return [p for p in str(value or "").replace(" ", ":").split(":") if p]
+
+
+def environment(data):
+    system = data.get("system")
+    env = system.get("env") if isinstance(system, dict) else None
+    return env if isinstance(env, dict) else {}
+
+
+def is_on(data):
+    return LIBRARY in parts(environment(data).get("LD_PRELOAD"))
+
+
+def switch(data, on):
+    """Changes only our own entry in LD_PRELOAD. Returns whether anything changed."""
+    if is_on(data) == on:
+        return False
+    if on:
+        if not isinstance(data.get("system"), dict):
+            data["system"] = {}
+        if not isinstance(data["system"].get("env"), dict):
+            data["system"]["env"] = {}
+    env = environment(data)
+    others = [p for p in parts(env.get("LD_PRELOAD")) if p != LIBRARY]
+    if on:
+        env["LD_PRELOAD"] = ":".join([*others, LIBRARY])
+    elif others:
+        env["LD_PRELOAD"] = ":".join(others)
+    else:
+        env.pop("LD_PRELOAD", None)
+    return True
+
+
+def cmd_list():
+    games = lutris_games()
+    if not games:
+        print("Lutris has no Windows games or programs here.")
+    for name, _, path in games:
+        print(f"  {'ON ' if is_on(read(path)) else 'off'}  {name}")
+
+
+def cmd_switch(on, names):
+    if not names:
+        stop(f'Which one? For example: proton-lower-ram-helper {"on" if on else "off"} "Epic Games Store"   (see: proton-lower-ram-helper list)')
+    if on and not installed():
+        stop("The helper is not installed completely. Please run install.sh again.")
+    games = lutris_games()
+    chosen = []
+    for wanted in names:
+        hits = games if wanted == "all" else [g for g in games if wanted.lower() in (g[0].lower(), g[1])]
+        if not hits and wanted != "all":
+            stop(f'Lutris has no Windows program with the name "{wanted}". Nothing was changed. See: proton-lower-ram-helper list')
+        chosen += [g for g in hits if g not in chosen]
+    for name, _, path in chosen:
+        data = read(path)
+        changed = switch(data, on)
+        if changed:
+            write(path, data)
+        print(f"  {'ON ' if on else 'off'}  {name}{'' if changed else '   (was so already)'}")
+    if chosen:
+        print("Close these programs completely and start them again. A game that a launcher starts gets the setting of the launcher.")
+
+
+# ---------- without Lutris ----------
+def installed():
+    return all(os.path.isfile(os.path.join(PLACE, "lib", a, "libwinemem.so")) for a in ("x86_64-linux-gnu", "i386-linux-gnu"))
+
+
+def cmd_run(command):
+    if not command:
+        stop("Which command? For example in Steam's launch options: proton-lower-ram-helper run %command%")
+    if installed():
+        os.environ["LD_PRELOAD"] = ":".join([*(p for p in parts(os.environ.get("LD_PRELOAD")) if p != LIBRARY), LIBRARY])
+    else:
+        print("proton-lower-ram-helper: not installed completely, starting without it", file=sys.stderr)
+    try:
+        os.execvp(command[0], command)
+    except OSError as e:
+        stop(f"{command[0]}: {e.strerror}")
+
+
+# ---------- memory ----------
+def windows_programs():
+    """{environment folder: [RAM, private, swap, processes, with helper]} in KB, own processes only."""
+    found = {}
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        base = f"/proc/{pid}/"
+        try:
+            if os.stat(base).st_uid != os.getuid() or "wine" not in os.path.basename(os.readlink(base + "exe")):
+                continue
+            with open(base + "environ", "rb") as f:
+                env = dict(v.split(b"=", 1) for v in f.read().split(b"\0") if b"=" in v)
+            with open(base + "smaps_rollup", encoding="ascii") as f:
+                kb = {k: int(v.split()[0]) for k, _, v in (x.partition(":") for x in f) if v.strip().endswith("kB")}
+            with open(base + "maps", encoding="utf-8", errors="replace") as f:
+                helper = "libwinemem.so" in f.read()
+        except (OSError, ValueError):
+            continue
+        prefix = os.path.normpath(env.get(b"WINEPREFIX", b"?").decode(errors="replace"))
+        prefix = os.path.dirname(prefix) if os.path.basename(prefix) == "pfx" else prefix
+        sums = found.setdefault(prefix, [0, 0, 0, 0, 0])
+        for i, v in enumerate((kb.get("Pss", 0), kb.get("Pss_Anon", 0), kb.get("SwapPss", 0), 1, helper)):
+            sums[i] += v
+    return found
+
+
+def cmd_memory():
+    found = windows_programs()
+    if not found:
+        print("No Windows program is running.")
+        return
+    print(f"{'RAM':>8} {'+ swap':>8} {'processes':>10} {'with helper':>12}   Windows environment")
+    for prefix, (ram, _, swap, n, helped) in sorted(found.items(), key=lambda x: -x[1][0] - x[1][2]):
+        print(f"{ram // 1024:>5} MB {swap // 1024:>5} MB {n:>10} {helped:>12}   {prefix.replace(HOME, '~', 1)}")
+
+
+# ---------- the shared copies ----------
+def prefixes():
+    places = {environment_folder for _, _, path in lutris_games()
+              if (environment_folder := (read(path).get("game") or {}).get("prefix"))}
+    places |= set(windows_programs())
+    for steam in (os.path.join(DATA, "Steam"), os.path.join(HOME, ".steam/steam")):
+        folder = os.path.join(steam, "steamapps/compatdata")
+        if os.path.isdir(folder):
+            places |= {os.path.join(folder, n) for n in os.listdir(folder)}
+    return sorted(places)
+
+
+def cmd_clean():
+    total, seen = 0, set()
+    for prefix in prefixes():
+        for folder in (os.path.join(prefix, ".winemem"), os.path.join(prefix, "pfx", ".winemem")):
+            real = os.path.realpath(folder)
+            if os.path.basename(real) != ".winemem" or real in seen or not os.path.isdir(real):
+                continue
+            seen.add(real)
+            size = sum(e.stat(follow_symlinks=False).st_size for e in os.scandir(real))
+            shutil.rmtree(real)
+            total += size
+            print(f"  {size // 1048576:>5} MB   {real.replace(HOME, '~', 1)}")
+    print(f"Deleted: {total // 1048576} MB")
+
+
+def main():
+    command, args = (sys.argv[1] if len(sys.argv) > 1 else "help"), sys.argv[2:]
+    if command == "--version":
+        print("Proton Lower RAM Helper", VERSION)
+    elif command == "list":
+        cmd_list()
+    elif command in ("on", "off"):
+        cmd_switch(command == "on", args)
+    elif command == "run":
+        cmd_run(args)
+    elif command == "memory":
+        cmd_memory()
+    elif command == "clean":
+        cmd_clean()
+    elif command in ("help", "--help", "-h"):
+        print(__doc__)
+    else:
+        stop(f"Unknown: {command}\n\n{__doc__}")
+
+
+if __name__ == "__main__":
+    main()

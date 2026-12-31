@@ -1,0 +1,17 @@
+name: test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck pyflakes3 python3-yaml wine64 gcc-mingw-w64-x86-64 gcc-multilib libc6-dev-i386
+      - run: git ls-files '*.sh' | xargs -r shellcheck -S warning
+      - run: pyflakes3 proton-lower-ram-helper tests/*.py
+      - name: The libraries as they are in the repository
+        run: tests/run.sh
+      - name: The libraries built from the source
+        run: ./build.sh && tests/run.sh

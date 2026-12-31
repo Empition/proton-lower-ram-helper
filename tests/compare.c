@@ -1,0 +1,7 @@
+#include <windows.h>
+#include <stdio.h>
+/* compares every byte of the loaded image with the file; differences are allowed only where the relocation table says so, or in the import table */
+int main(int c,char**v){ HMODULE h=LoadLibraryA(v[1]); if(!h){puts("LOAD FAILED");return 1;} char*m=(char*)h; IMAGE_NT_HEADERS*nt=(void*)(m+((IMAGE_DOS_HEADER*)m)->e_lfanew); DWORD sz=nt->OptionalHeader.SizeOfImage; unsigned char*ok=calloc(1,sz);
+ IMAGE_DATA_DIRECTORY*r=&nt->OptionalHeader.DataDirectory[5],*ia=&nt->OptionalHeader.DataDirectory[12]; for(DWORD o=0;o<r->Size;){IMAGE_BASE_RELOCATION*b=(void*)(m+r->VirtualAddress+o); if(!b->SizeOfBlock)break; WORD*w=(WORD*)(b+1); for(DWORD i=0;i<(b->SizeOfBlock-8)/2;i++) if(w[i]>>12) memset(ok+b->VirtualAddress+(w[i]&4095),1,8); o+=b->SizeOfBlock;} memset(ok+ia->VirtualAddress,1,ia->Size);
+ FILE*f=fopen(v[1],"rb"); IMAGE_SECTION_HEADER*s=IMAGE_FIRST_SECTION(nt); long long tot=0,rel=0,bad=0,tail=0; for(int i=0;i<nt->FileHeader.NumberOfSections;i++){ if((s[i].Characteristics&IMAGE_SCN_MEM_WRITE)||!s[i].SizeOfRawData)continue; DWORD n=min(s[i].SizeOfRawData,s[i].Misc.VirtualSize); unsigned char*b=malloc(n); fseek(f,s[i].PointerToRawData,0); fread(b,1,n,f); for(DWORD k=0;k<n;k++){tot++; if(b[k]!=(unsigned char)m[s[i].VirtualAddress+k]){ if(ok[s[i].VirtualAddress+k])rel++; else bad++; }} for(DWORD k=s[i].SizeOfRawData;k<((s[i].Misc.VirtualSize+4095)&~4095u);k++) tail+=m[s[i].VirtualAddress+k]!=0; free(b);} 
+ printf("base %p bytes %lld relocated %lld WRONG %lld wrong tail %lld\n",m,tot,rel,bad,tail); return bad||tail; }

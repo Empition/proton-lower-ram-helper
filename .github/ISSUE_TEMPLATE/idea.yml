@@ -1,0 +1,7 @@
+name: Idea or report that it works
+description: A wish, or on which system it works for you
+body:
+  - type: textarea
+    id: text
+    attributes: {label: Your idea or report}
+    validations: {required: true}
